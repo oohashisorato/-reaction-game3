@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>2-Player Core Defense - Ultimate</title>
+<style>
+body { margin:0; overflow:hidden; background:#111; font-family:sans-serif; }
+#scoreBoard, #hpBoard, #gameOver, #restartBtn {
+  position:absolute; left:50%; transform:translateX(-50%); color:white; text-align:center; z-index:10;
+}
+#scoreBoard { top:10px; font-size:20px; }
+#hpBoard { top:40px; font-size:20px; color:red; }
+#gameOver { top:80px; font-size:30px; color:yellow; display:none; }
+#restartBtn {
+  top:130px; padding:10px 20px; font-size:18px; display:none;
+  background:white; color:black; border:none; border-radius:5px; cursor:pointer;
+}
+.joypad { position:absolute; width:180px; height:180px; opacity:0.7; z-index:10; }
+.joypad div { position:absolute; width:80px; height:80px; background:gray; opacity:0.7; border-radius:10px; text-align:center; line-height:80px; color:white; font-weight:bold; font-size:32px; user-select:none; }
+
+#p2Joy { left:10px; top:10px; }  /* 下プレイヤー用上の十字キー */
+#p1Joy { left:10px; bottom:10px; } /* 上プレイヤー用下の十字キー */
+
+#p2Joy .up { top:0; left:50px; } #p2Joy .down { bottom:0; left:50px; } #p2Joy .left { left:0; top:50px; } #p2Joy .right { right:0; top:50px; }
+#p1Joy .up { top:0; left:50px; } #p1Joy .down { bottom:0; left:50px; } #p1Joy .left { left:0; top:50px; } #p1Joy .right { right:0; top:50px; }
+</style>
+</head>
+<body>
+
+<div id="scoreBoard">Score: 0</div>
+<div id="hpBoard">Core HP: 10</div>
+<div id="gameOver">GAME OVER</div>
+<button id="restartBtn">RESTART</button>
+
+<div id="p1Joy" class="joypad">
+  <div class="up">↑</div>
+  <div class="down">↓</div>
+  <div class="left">←</div>
+  <div class="right">→</div>
+</div>
+<div id="p2Joy" class="joypad">
+  <div class="up">↑</div>
+  <div class="down">↓</div>
+  <div class="left">←</div>
+  <div class="right">→</div>
+</div>
+
+<!-- 効果音 -->
+<audio id="hitSound" src="https://raw.githubusercontent.com/oohashisorato/-reaction-game3/main/hit.mp3"></audio>
+<audio id="damageSound" src="https://raw.githubusercontent.com/oohashisorato/-reaction-game3/main/damage.mp3"></audio>
+<audio id="explosionSound" src="https://raw.githubusercontent.com/oohashisorato/-reaction-game3/main/explosion.mp3"></audio>
+<audio id="bgm" src="https://raw.githubusercontent.com/oohashisorato/-reaction-game3/main/bgm.mp3" loop autoplay></audio>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// -----------------------------
+// Three.js 基本セットアップ
+const scene=new THREE.Scene();
+const camera=new THREE.OrthographicCamera(window.innerWidth/-40, window.innerWidth/40, window.innerHeight/40, window.innerHeight/-40, 0.1, 1000);
+camera.position.set(0,20,0); camera.lookAt(0,0,0);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+// 背景グリッド
+const grid=new THREE.GridHelper(30,30,0x555555,0x222222); scene.add(grid);
+
+// コア
+const coreSize=3;
+const coreMat=new THREE.MeshBasicMaterial({color:0xffffff,side:THREE.DoubleSide});
+const core=new THREE.Mesh(new THREE.PlaneGeometry(coreSize,coreSize), coreMat);
+core.rotation.x=-Math.PI/2; scene.add(core);
+let coreHP=10;
+
+// プレイヤー作成
+function createPlayer(x,z){ const geo=new THREE.PlaneGeometry(1.5,1.5); const mat=new THREE.MeshBasicMaterial({color:0xffffff,side:THREE.DoubleSide}); const mesh=new THREE.Mesh(geo,mat); mesh.position.set(x,0.01,z); mesh.rotation.x=-Math.PI/2; return mesh; }
+let p1=createPlayer(0,-10), p2=createPlayer(0,10); scene.add(p1,p2);
+let p1Move={x:0,z:0}, p2Move={x:0,z:0};
+
+// 画像読み込み
+const loader=new THREE.TextureLoader();
+loader.load('https://raw.githubusercontent.com/oohashisorato/-reaction-game3/main/player.jpg.jpg', tex=>{ p1.material.map=tex; p1.material.needsUpdate=true; });
+loader.load('https://raw.githubusercontent.com/oohashisorato/-reaction-game3/main/player.jpg.jpg', tex=>{ p2.material.map=tex; p2.material.needsUpdate=true; });
+loader.load('https://raw.githubusercontent.com/oohashisorato/-reaction-game3/main/core.jpg.jpg', tex=>{ core.material.map=tex; core.material.needsUpdate=true; });
+
+// 敵種類
+let enemies=[]; 
+const enemyList=[
+  {url:'https://raw.githubusercontent.com/oohashisorato/-reaction-game3/main/enemy.jpg.jpg', size:1.5, speed:0.03, points:1},
+  {url:'https://raw.githubusercontent.com/oohashisorato/-reaction-game3/main/enemy.jpg.jpg', size:2, speed:0.02, points:2}
+];
+
+// 効果音
+const hitSound=document.getElementById('hitSound');
+const damageSound=document.getElementById('damageSound');
+const explosionSound=document.getElementById('explosionSound');
+
+// -----------------------------
+// 敵生成
+function spawnEnemy(){
+  const type=enemyList[Math.floor(Math.random()*enemyList.length)];
+  const geo=new THREE.PlaneGeometry(type.size,type.size);
+  const mat=new THREE.MeshBasicMaterial({color:0xffffff,side:THREE.DoubleSide});
+  const e=new THREE.Mesh(geo,mat);
+  e.rotation.x=-Math.PI/2;
+  loader.load(type.url,tex=>{ e.material.map=tex; e.material.needsUpdate=true; });
+  const angle=Math.random()*Math.PI*2, r=12;
+  e.position.set(Math.cos(angle)*r,0.01,Math.sin(angle)*r);
+  e.userData={speed:type.speed,points:type.points};
+  enemies.push(e);
+  scene.add(e);
+}
+let spawnInterval=setInterval(spawnEnemy,1200);
+
+// -----------------------------
+// ゲームオーバー
+let score=0, gameOver=false;
+function endGame(){ gameOver=true; document.getElementById('gameOver').style.display='block'; document.getElementById('restartBtn').style.display='block'; clearInterval(spawnInterval); }
+
+// 再戦
+document.getElementById('restartBtn').addEventListener('click',()=>{
+  scene.remove(p1); scene.remove(p2);
+  p1=createPlayer(0,-10); p2=createPlayer(0,10); scene.add(p1,p2);
+  loader.load('https://raw.githubusercontent.com/oohashisorato/-reaction-game3/main/player.jpg.jpg', tex=>{ p1.material.map=tex; p1.material.needsUpdate=true; });
+  loader.load('https://raw.githubusercontent.com/oohashisorato/-reaction-game3/main/player.jpg.jpg', tex=>{ p2.material.map=tex; p2.material.needsUpdate=true; });
+  enemies.forEach(e=>scene.remove(e)); enemies=[];
+  coreHP=10; score=0; gameOver=false;
+  document.getElementById('scoreBoard').textContent='Score: 0';
+  document.getElementById('hpBoard').textContent='Core HP: 10';
+  document.getElementById('gameOver').style.display='none';
+  document.getElementById('restartBtn').style.display='none';
+  spawnInterval=setInterval(spawnEnemy,1200);
+});
+
+// -----------------------------
+// 十字キー
+function setupJoy(joy, playerMove){
+  ['up','down','left','right'].forEach(dir=>{
+    const btn=joy.querySelector('.'+dir);
+    btn.addEventListener('touchstart', e=>{ e.preventDefault();
+      if(dir==='up') playerMove.z=-0.15;
+      if(dir==='down') playerMove.z=0.15;
+      if(dir==='left') playerMove.x=-0.15;
+      if(dir==='right') playerMove.x=0.15;
+    });
+    btn.addEventListener('touchend', e=>{ e.preventDefault();
+      if(['up','down'].includes(dir)) playerMove.z=0;
+      if(['left','right'].includes(dir)) playerMove.x=0;
+    });
+  });
+}
+setupJoy(document.getElementById('p2Joy'), p1Move);
+setupJoy(document.getElementById('p1Joy'), p2Move);
+
+// -----------------------------
+// アニメーション
+function animate(){
+  requestAnimationFrame(animate);
+  if(!gameOver){
+    // プレイヤー移動
+    [[p1,p1Move], [p2,p2Move]].forEach(([player,move])=>{
+      player.position.x+=move.x; player.position.z+=move.z;
+      const limitX=15-0.75, limitZ=15-0.75;
+      player.position.x=Math.min(Math.max(player.position.x,-limitX),limitX);
+      player.position.z=Math.min(Math.max(player.position.z,-limitZ),limitZ);
+    });
+
+    // 敵移動
+    enemies.forEach((e,i)=>{
+      const dir=new THREE.Vector3().subVectors(core.position,e.position).normalize();
+      e.position.add(dir.multiplyScalar(e.userData.speed));
+      // プレイヤー衝突
+      if(e.position.distanceTo(p1.position)<1 || e.position.distanceTo(p2.position)<1){
+        scene.remove(e); enemies.splice(i,1); score+=e.userData.points; 
+        document.getElementById('scoreBoard').textContent='Score: '+score; hitSound.currentTime=0; hitSound.play();
+      }
+      // コア衝突
+      if(e.position.distanceTo(core.position)<1){
+        scene.remove(e); enemies.splice(i,1); coreHP--; 
+        document.getElementById('hpBoard').textContent='Core HP: '+coreHP;
+        damageSound.currentTime=0; damageSound.play(); explosionSound.currentTime=0; explosionSound.play();
+        // 爆発エフェクト
+        const explosion=new THREE.Mesh(new THREE.PlaneGeometry(2,2), new THREE.MeshBasicMaterial({color:0xffaa00,transparent:true,opacity:0.8}));
+        explosion.rotation.x=-Math.PI/2; explosion.position.copy(core.position); scene.add(explosion);
+        setTimeout(()=>scene.remove(explosion),300);
+        if(coreHP<=0) endGame();
+      }
+    });
+  }
+  renderer.render(scene,camera);
+}
+animate();
+</script>
+</body>
+</html>
